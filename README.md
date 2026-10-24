@@ -51,8 +51,16 @@ ComfyUI and refresh the browser; recreate the node if the new socket is missing.
 
 The preview uses a separate H.264 8-bit encode with libx264 and preserves audio,
 frame rate and duration. This requires libx264 even when the main encoder uses
-NVENC and adds encoding time. It is for checking motion/composition; HDR is not
-tone-mapped for SDR displays. Preview files use ComfyUI's normal temp cleanup.
+NVENC and adds encoding time. HLG and PQ previews are explicitly converted to
+linear floating-point RGB, tone-mapped with Mobius, then encoded as limited-range
+SDR BT.709 with BT.709 primaries/transfer/matrix tags. Only the preview is
+converted; the full-resolution HDR video is unchanged. FFmpeg must include
+`zscale` (libzimg), `tonemap` and `sidedata` for HDR previews; filter failures are
+reported rather than producing an incorrectly colored preview. Tone mapping uses
+100-nit SDR reference white and FFmpeg's peak detection/fallback when no reliable
+source metadata exists. This is a viewing preview, not a calibrated SDR grade.
+The VIDEO API classifies this preview as `sRGB` (its SDR category); the actual
+encoded transfer tag is BT.709. Preview files use ComfyUI's normal temp cleanup.
 Restart ComfyUI and refresh the browser after installing this update.
 
 The `report` STRING output shows the encoder actually used, for example
@@ -65,14 +73,14 @@ stream-copy, preserving encoded video/audio and adding workflow metadata.
 No second video encoding occurs. Re-encoding options on Save Video are rejected;
 set quality on this node instead. WebM is not supported by this implementation.
 
-Encoders: `auto` (default), `h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `libx264` (CPU).
+Encoders: `auto` (default), `h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `libx264` (CPU), `libx265` (CPU HEVC).
 `auto` selects `h264_nvenc` for 8-bit or `hevc_nvenc` for 10-bit when
 `NVENC_ENABLED_HOST` is present (regardless of its value), otherwise `libx264`.
 Explicit encoder selections override this automatic choice.
 NVENC requires a compatible NVIDIA GPU, driver, FFmpeg build and container GPU
 video-driver access. AV1 encoding requires a GPU supporting AV1 NVENC.
 No silent CPU fallback occurs. Lower quality numbers mean higher quality and
-larger files (NVENC CQ / x264 CRF). NVENC presets run from p1 to p7; CPU uses medium.
+larger files (NVENC CQ / x264/x265 CRF). NVENC presets run from p1 to p7; CPU uses medium.
 
 Native Create Video color inputs are supported:
 
@@ -86,7 +94,25 @@ The node converts RGB to limited-range YUV 4:2:0 with the appropriate BT.709 or
 BT.2020 matrix and writes primaries/transfer/matrix tags. 10-bit uses a 16-bit RGB
 pipe to avoid intermediate 8-bit quantization. Width/height must be even; no alpha.
 Explicit 8-bit HDR is allowed like the native node, but 10-bit is recommended.
-No mastering-display or content-light metadata is synthesized for PQ.
+Optional HDR10 static metadata is supported with **encoder=libx265**,
+**color_space=HDR PQ**, and **bit_depth=auto/10**. This produces 10-bit HEVC
+YUV 4:2:0 with BT.2020 primaries and SMPTE ST 2084 (PQ).
+
+- `mastering_display`: `G(x,y)B(x,y)R(x,y)WP(x,y)L(max,min)` using integer
+  chromaticities in units of 0.00002 and luminance in units of 0.0001 nit.
+- `content_light`: `MaxCLL,MaxFALL` in integer nits, both positive, with
+  MaxFALL no greater than MaxCLL.
+
+Both fields default to blank. Fill them only with reliable mastering information
+or measurements of the actual content. No mastering display, MaxCLL or MaxFALL
+is guessed from the selected color space. The mastering display's primaries can
+differ from the BT.2020 encoding primaries. Invalid values and incompatible
+encoder/color/depth combinations are rejected before encoding. Static metadata
+is written as HEVC SEI using [x265's metadata options](https://x265.readthedocs.io/en/stable/cli.html#cmdoption-master-display).
+NVENC and libx264 do not support these optional fields in this node; select
+libx265 explicitly when using them (`auto` selection is unchanged).
+`disable_metadata` controls workflow/prompt data only, not HDR10 signaling.
+The SDR preview removes HDR mastering/content-light side data.
 Save Video stream-copy preserves the encoded bit depth and color tags.
 Existing workflows default to 8-bit sRGB when these new optional inputs are absent.
 
@@ -101,6 +127,7 @@ The required RGB formats, scale matrices and HLG/PQ color tags are supported.
 
 | Encoder | 8-bit | 10-bit | Requirements |
 | --- | --- | --- | --- |
+| `libx265` | Yes | Yes, with a 10-bit-capable build | CPU HEVC; optional HDR10 static metadata |
 | `libx264` | Yes | Yes, with a 10-bit-capable build | CPU; 10-bit H.264 player support varies |
 | `h264_nvenc` | Yes | No in the targeted FFmpeg 6.1 path | NVIDIA GPU/driver |
 | `hevc_nvenc` | Yes | Yes | GPU supporting HEVC Main 10 |

@@ -1,5 +1,17 @@
 # Validation
 
+2026-10-24: all 11 tests pass with Windows FFmpeg 7.1 (imageio-ffmpeg),
+NumPy tensors and ComfyUI stubs. Added real HLG/PQ preview encoding checks:
+BT.709 tags, changed pixel luminance, scaled dimensions and removal of HDR
+side data. Verified libx265 Main 10 PQ/BT.2020 output, supplied mastering
+luminance and MaxCLL/MaxFALL, and identical encoded payloads after MP4/MKV
+stream-copy. Blank and individually supplied metadata fields were decoded
+to confirm that absent fields are not synthesized. Invalid values and
+incompatible encoder/color/depth combinations are rejected. Existing tests
+for SDR, preview switching and workflow metadata also pass.
+NVENC hardware, live ComfyUI/browser playback and Ubuntu FFmpeg 6.1 were
+not executed in this run.
+
 2026-10-14: `test_encoding.py` passes all three tests, including six real
 libx264 encode/decode/remux combinations (8/10-bit x sRGB/HLG/PQ), using the
 Windows FFmpeg 7.1 executable bundled with imageio-ffmpeg 0.6.0. NumPy-backed

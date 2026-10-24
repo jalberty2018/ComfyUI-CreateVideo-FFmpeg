@@ -143,6 +143,75 @@ class EncodingTests(unittest.TestCase):
                     self.assertIsNone(preview_video)
                     self.assertEqual(previews, [])
 
+    def test_hdr_preview_and_static_metadata(self):
+        mastering = "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"
+        images = Tensor(np.full((2, 32, 64, 3), 0.6, dtype=np.float32))
+        for color in ("HDR", "HDR PQ"):
+            kwargs = dict(mastering_display=mastering, content_light="1000,400") if color == "HDR PQ" else {}
+            video, report, preview = self.node.CreateVideoExternalFFmpeg().create_video(
+                images, 24, "libx265", 20, "p4", self.ffmpeg,
+                color_space=color, preview=True, **kwargs)["result"]
+            self.assertEqual(video.get_bit_depth(), 10)
+            self.assertEqual(preview.get_color_space(), "sRGB")
+            self.assertIn("SDR BT.709 (tone-mapped)", report)
+            def inspect(path):
+                return subprocess.run([self.ffmpeg, "-hide_banner", "-i", path,
+                                       "-vf", "showinfo", "-f", "null", "-"], capture_output=True).stderr.decode()
+            info = inspect(preview.path)
+            self.assertIn("color_trc:bt709", info)
+            self.assertIn("color_primaries:bt709", info)
+            self.assertNotIn("Mastering display metadata", info)
+            self.assertNotIn("Content light level metadata", info)
+            raw = subprocess.check_output([self.ffmpeg, "-v", "error", "-i", preview.path,
+                                           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            self.assertEqual(len(raw), 2 * 16 * 32 * 3)
+            # A constant HDR input must be tone-mapped, not merely resized/tagged.
+            self.assertGreater(abs(float(np.frombuffer(raw, np.uint8).mean()) - 153), 5)
+            if color == "HDR PQ":
+                for suffix in ("mp4", "mkv"):
+                    saved = str(Path(self.temp.name) / ("hdr-metadata." + suffix))
+                    video.save_to(saved)
+                    info = inspect(saved)
+                    self.assertIn("color_trc:smpte2084", info)
+                    self.assertIn("color_primaries:bt2020", info)
+                    self.assertIn("yuv420p10le", info)
+                    self.assertIn("Mastering display metadata", info)
+                    self.assertIn("max_luminance=1000.000000", info)
+                    self.assertIn("MaxCLL=1000", info)
+                    self.assertIn("MaxFALL=400", info)
+                    def digest(path):
+                        return subprocess.check_output([self.ffmpeg, "-v", "error", "-i", path,
+                                                       "-map", "0:v:0", "-c", "copy", "-f", "hash", "-"])
+                    self.assertEqual(digest(video.path), digest(saved))
+
+    def test_hdr10_partial_or_absent_metadata(self):
+        mastering = "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"
+        images = Tensor(np.full((1, 32, 32, 3), 0.5, dtype=np.float32))
+        for kwargs in ({}, {"mastering_display": mastering}, {"content_light": "1000,400"}):
+            video = self.node.CreateVideoExternalFFmpeg().create_video(
+                images, 24, "libx265", 20, "p4", self.ffmpeg,
+                color_space="HDR PQ", **kwargs)["result"][0]
+            info = subprocess.run([self.ffmpeg, "-hide_banner", "-i", video.path,
+                                   "-vf", "showinfo", "-f", "null", "-"], capture_output=True).stderr.decode()
+            self.assertEqual("Mastering display metadata" in info, "mastering_display" in kwargs)
+            self.assertEqual("Content light level metadata" in info, "content_light" in kwargs)
+
+    def test_hdr10_validation_and_no_defaults(self):
+        args = self.node.hdr10_args
+        self.assertEqual(args("hevc_nvenc", 10, "HDR PQ"), [])
+        self.assertEqual(args("libx265", 10, "HDR PQ"), ["-x265-params", "cll=0"])
+        for encoder, depth, color in [("hevc_nvenc", 10, "HDR PQ"), ("libx264", 10, "HDR PQ"),
+                                       ("libx265", 8, "HDR PQ"), ("libx265", 10, "HDR")]:
+            with self.assertRaises(ValueError):
+                args(encoder, depth, color, content_light="1000,400")
+        for light in ("1000", "400,1000", "0,0", "65536,400", "1000,400:crf=1"):
+            with self.assertRaises(ValueError):
+                args("libx265", 10, "HDR PQ", content_light=light)
+        for mastering in ("invalid", "G(50001,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)",
+                          "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(1,100)"):
+            with self.assertRaises(ValueError):
+                args("libx265", 10, "HDR PQ", mastering_display=mastering)
+
     def test_preview_failure_cleans_up_files(self):
         images = Tensor(np.zeros((1, 32, 32, 3), dtype=np.float32))
         before = set(Path(self.temp.name).iterdir())

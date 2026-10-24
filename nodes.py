@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ import comfy.utils
 from comfy_api.latest import InputImpl
 
 
-ENCODERS = ("auto", "h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264")
+ENCODERS = ("auto", "h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264", "libx265")
 COLOR_SPACES = {
     "sRGB": ("bt709", "bt709", "iec61966-2-1"),
     "HDR": ("bt2020", "bt2020", "arib-std-b67"),
@@ -47,6 +48,47 @@ def encoding_settings(encoder, bit_depth, color_space):
                   "-colorspace", colorspace,
                   "-color_primaries", primaries, "-color_trc", transfer]
     return encoder, depth, color_args
+
+
+def hdr10_args(encoder, depth, color_space, mastering_display="", content_light=""):
+    """Only emit explicitly supplied static metadata, never guessed defaults."""
+    mastering_display, content_light = mastering_display.strip(), content_light.strip()
+    if mastering_display or content_light:
+        if encoder != "libx265" or depth != 10 or color_space != "HDR PQ":
+            raise ValueError("HDR10 metadata requires encoder=libx265, bit_depth=10 (or auto), color_space=HDR PQ.")
+    params = []
+    if mastering_display:
+        match = re.fullmatch(r"G\((\d+),(\d+)\)B\((\d+),(\d+)\)R\((\d+),(\d+)\)WP\((\d+),(\d+)\)L\((\d+),(\d+)\)", mastering_display)
+        if not match:
+            raise ValueError("mastering_display must use G(x,y)B(x,y)R(x,y)WP(x,y)L(max,min) integer units.")
+        values = list(map(int, match.groups()))
+        if (any(v > 50000 for v in values[:8]) or
+                any(values[i] + values[i + 1] > 50000 or values[i + 1] == 0 for i in range(0, 8, 2)) or
+                not 0 <= values[9] < values[8] <= 100000000):
+            raise ValueError("Invalid mastering-display chromaticities or luminance (maximum 10000 nits).")
+        params.append("master-display=" + mastering_display)
+    if content_light:
+        match = re.fullmatch(r"(\d+),(\d+)", content_light)
+        if not match or not 0 < int(match[2]) <= int(match[1]) <= 65535:
+            raise ValueError("content_light must be MaxCLL,MaxFALL in integer nits, with 0 < MaxFALL <= MaxCLL <= 65535. Leave blank if unknown.")
+        params += ["max-cll=" + content_light, "cll=1"]
+    elif encoder == "libx265":
+        params.append("cll=0")
+    return ["-x265-params", ":".join(params)] if params else []
+
+
+def preview_color_args(width, height, color_space):
+    if color_space == "sRGB":
+        return ["-vf", f"scale={width}:{height}"]
+    transfer = COLOR_SPACES[color_space][2]
+    filters = (
+        f"zscale=w={width}:h={height}:pin=bt2020:tin={transfer}:min=bt2020nc:rin=limited:t=linear:npl=100,"
+        "format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=2,"
+        "zscale=t=bt709:m=bt709:r=limited,format=yuv420p,"
+        "sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA,"
+        "sidedata=mode=delete:type=CONTENT_LIGHT_LEVEL")
+    return ["-vf", filters, "-color_range", "tv", "-colorspace", "bt709",
+            "-color_primaries", "bt709", "-color_trc", "bt709"]
 
 
 def check_pixel_format(ffmpeg, encoder, pixel_format):
@@ -118,7 +160,7 @@ class ExternalFFmpegVideo(InputImpl.VideoFromFile):
                 bit_depth=None, crf=None, color_space=None, preset=None):
         container, codec = value_of(format), value_of(codec)
         source_codec = {"h264_nvenc": "h264", "libx264": "h264",
-                        "hevc_nvenc": "hevc", "av1_nvenc": "av1"}[self.encoder]
+                        "hevc_nvenc": "hevc", "libx265": "hevc", "av1_nvenc": "av1"}[self.encoder]
         if codec not in (None, "auto", source_codec):
             raise ValueError("Set Save Video codec to auto; select the encoder on Create Video (External FFmpeg / NVENC).")
         if crf is not None or bit_depth not in (None, self.bit_depth) or color_space not in (None, "auto", self.color_space):
@@ -166,9 +208,9 @@ class CreateVideoExternalFFmpeg:
                 "encoder": (list(ENCODERS), {"default": "auto",
                     "tooltip": "auto: uses h264_nvenc for 8-bit or hevc_nvenc for 10-bit when NVENC_ENABLED_HOST is present, otherwise libx264. AV1 requires a compatible NVIDIA GPU. H.264 NVENC is limited to 8-bit for Ubuntu 24.04 FFmpeg 6.1. Failed GPU encoding does not fall back to CPU."}),
                 "quality": ("INT", {"default": 20, "min": 1, "max": 51,
-                    "tooltip": "Encoding quality from 1 to 51: lower values give higher quality and usually larger files. Uses CQ for NVENC and CRF for libx264. Default: 20. Set quality here; Save Video preserves the encoded stream."}),
+                    "tooltip": "Encoding quality from 1 to 51: lower values give higher quality and usually larger files. Uses CQ for NVENC and CRF for libx264/libx265. Default: 20. Set quality here; Save Video preserves the encoded stream."}),
                 "nvenc_preset": (["p1", "p2", "p3", "p4", "p5", "p6", "p7"], {"default": "p4",
-                    "tooltip": "NVIDIA encoding speed/quality tradeoff: p1 is fastest, p7 is slowest with better compression efficiency. p4 is the default balance. Applies only to NVENC; libx264 always uses medium."}),
+                    "tooltip": "NVIDIA encoding speed/quality tradeoff: p1 is fastest, p7 is slowest with better compression efficiency. p4 is the default balance. Applies only to NVENC; CPU encoders always use medium."}),
                 "ffmpeg_path": ("STRING", {"default": "",
                     "tooltip": "FFmpeg executable on the ComfyUI server/container. Leave empty to use VHS_FORCE_FFMPEG_PATH, then ffmpeg on PATH. Example: /usr/bin/ffmpeg. NVENC requires an FFmpeg build with the selected encoder and access to a compatible NVIDIA GPU/driver."}),
             },
@@ -176,9 +218,11 @@ class CreateVideoExternalFFmpeg:
                 "audio": ("AUDIO", {"tooltip": "Optional audio: one mono or stereo waveform batch. Encoded as AAC at 192 kbps. Short audio is padded with silence; long audio is trimmed to the video duration."}),
                 "bit_depth": (["auto", 8, 10], {"default": "auto", "tooltip": "Auto uses 8-bit for sRGB and 10-bit for HDR. Explicit bit depth is independent of color space."}),
                 "color_space": (["sRGB", "HDR", "HDR PQ"], {"default": "sRGB", "tooltip": "Color space of the input images: sRGB, BT.2020/HLG (HDR), or BT.2020/PQ (HDR PQ). Does not convert SDR into HDR."}),
-                "preview": ("BOOLEAN", {"default": False, "tooltip": "Generate a separate scaled video preview inside this node. The video output always keeps full resolution."}),
+                "preview": ("BOOLEAN", {"default": False, "tooltip": "Generate a separate scaled video preview inside this node. HDR previews are tone-mapped to SDR BT.709 (requires zscale and tonemap). The video output always keeps full resolution."}),
                 "preview_percent": ("INT", {"default": 50, "min": 1, "max": 100, "step": 1, "tooltip": "Preview width and height as a percentage of the original; 50 halves both dimensions. Rounded down to even pixels, minimum 2."}),
                 "disable_metadata": ("BOOLEAN", {"default": False, "tooltip": "ON: ignore workflow/prompt metadata supplied by Save Video for both video outputs. Prevents oversized metadata command-line errors. OFF: include metadata as usual."}),
+                "mastering_display": ("STRING", {"default": "", "tooltip": "Optional verified HDR10 mastering data; libx265 + 10-bit HDR PQ only. G(x,y)B(x,y)R(x,y)WP(x,y)L(max,min), chromaticities in 0.00002 and luminance in 0.0001 nit units. Leave blank if unknown."}),
+                "content_light": ("STRING", {"default": "", "tooltip": "Optional measured MaxCLL,MaxFALL in integer nits (e.g. 1000,400). libx265 + 10-bit HDR PQ only. Leave blank if unknown; no values are inferred."}),
             },
         }
 
@@ -190,10 +234,12 @@ class CreateVideoExternalFFmpeg:
     DESCRIPTION = "Encode 8/10-bit sRGB, HDR (HLG) or HDR PQ with external FFmpeg/NVENC. Connect to Save Video with codec auto."
 
     def create_video(self, images, fps, encoder, quality, nvenc_preset, ffmpeg_path="", audio=None,
-                     bit_depth="auto", color_space="sRGB", preview=False, preview_percent=50, disable_metadata=False):
+                     bit_depth="auto", color_space="sRGB", preview=False, preview_percent=50, disable_metadata=False,
+                     mastering_display="", content_light=""):
         if not math.isfinite(preview_percent) or not 1 <= preview_percent <= 100:
             raise ValueError("preview_percent must be between 1 and 100")
         encoder, bit_depth, color_args = encoding_settings(encoder, bit_depth, color_space)
+        metadata_args = hdr10_args(encoder, bit_depth, color_space, mastering_display, content_light)
         if not math.isfinite(fps) or not 1 <= fps <= 240:
             raise ValueError("fps must be between 1 and 240")
         if not 1 <= quality <= 51 or nvenc_preset not in {f"p{i}" for i in range(1, 8)}:
@@ -234,8 +280,8 @@ class CreateVideoExternalFFmpeg:
                     command += ["-preset", nvenc_preset, "-rc", "vbr", "-cq", str(quality), "-b:v", "0"]
                 else:
                     command += ["-preset", "medium", "-crf", str(quality)]
-                command += color_args
-                if encoder == "hevc_nvenc":
+                command += color_args + metadata_args
+                if encoder in ("hevc_nvenc", "libx265"):
                     command += ["-tag:v", "hvc1"]
                 command += ["-movflags", "+faststart", output]
                 # File-backed stderr avoids a full pipe deadlocking the encoder.
@@ -273,6 +319,8 @@ class CreateVideoExternalFFmpeg:
             previews = []
             preview_video = None
             report = f"Encoder used: {encoder}; bit depth: {bit_depth}; color space: {color_space}"
+            if mastering_display.strip() or content_light.strip():
+                report += "\nHDR10 static metadata: explicitly supplied"
             timing = f"fps: {float(rate):.6g}; duration: {float(count / rate):.3f} s"
             report += f"\nvideo: size: {width}x{height} px; {timing}"
             if preview:
@@ -283,13 +331,15 @@ class CreateVideoExternalFFmpeg:
                 comfy.model_management.throw_exception_if_processing_interrupted()
                 run_ffmpeg([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                             "-i", output, "-map", "0:v:0", "-map", "0:a?",
-                            "-vf", f"scale={preview_width}:{preview_height}",
+                            *preview_color_args(preview_width, preview_height, color_space),
                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                             "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", preview_path])
                 preview_video = ExternalFFmpegVideo(
-                    preview_path, ffmpeg, preview_width, preview_height, count, rate, "libx264", 8, color_space, disable_metadata)
+                    preview_path, ffmpeg, preview_width, preview_height, count, rate, "libx264", 8, "sRGB", disable_metadata)
                 previews.append({"filename": os.path.basename(preview_path), "subfolder": "", "type": "temp"})
                 report += f"\npreview_video: size: {preview_width}x{preview_height} px ({preview_percent}%); {timing}"
+                if color_space != "sRGB":
+                    report += "; SDR BT.709 (tone-mapped)"
             else:
                 report += "\npreview_video: disabled"
             if disable_metadata:
