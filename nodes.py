@@ -400,6 +400,10 @@ class SaveVideoPreviewSwitch:
                 "hide_preview": ("BOOLEAN", {"default": True,
                     "tooltip": "ON: save and show a download button without loading a preview. OFF: save and display the saved video."}),
             },
+            "optional": {
+                "auto_download": ("BOOLEAN", {"default": False,
+                    "tooltip": "Automatically download the saved video in your browser. Works with preview shown or hidden. Your browser may ask permission for multiple downloads."}),
+            },
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"},
         }
 
@@ -411,7 +415,7 @@ class SaveVideoPreviewSwitch:
     DESCRIPTION = "Save a VIDEO at its original resolution. Enable hide_preview to save without showing the video on screen."
 
     def save_video(self, video, filename_prefix, format, codec, hide_preview=True,
-                   prompt=None, extra_pnginfo=None):
+                   prompt=None, extra_pnginfo=None, auto_download=False):
         from comfy.cli_args import args
         from comfy_api.latest import Types
 
@@ -436,7 +440,8 @@ class SaveVideoPreviewSwitch:
         saved_file = {"filename": filename, "subfolder": subfolder, "type": "output"}
         # Standard media output is indexed by ComfyUI history/Media Assets.
         # Keep the node's display preference separate from file registration.
-        return {"ui": {"video": [saved_file], "ffmpeg_hide_preview": [hide_preview]},
+        return {"ui": {"video": [saved_file], "ffmpeg_hide_preview": [hide_preview],
+                       "ffmpeg_auto_download": [auto_download]},
                 "result": (video, path)}
 
 

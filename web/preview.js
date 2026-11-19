@@ -19,6 +19,15 @@ app.registerExtension({
                 this.setDirtyCanvas(true, true);
             };
             const savedVideo = nodeData.name === "SaveVideoPreviewSwitch" ? message.video?.[0] : null;
+            if (savedVideo && message.ffmpeg_auto_download?.[0] === true) {
+                const link = document.createElement("a");
+                link.href = api.apiURL("/view?" + new URLSearchParams(savedVideo));
+                link.download = savedVideo.filename;
+                link.style.display = "none";
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+            }
             const hidePreview = message.ffmpeg_hide_preview?.[0] ?? true;
             // Retain support for cached results from earlier node versions.
             const preview = savedVideo ? (hidePreview ? null : savedVideo) : message.ffmpeg_preview?.[0];

@@ -189,6 +189,14 @@ Use `VIDEO -> Save Video (Preview Switch)` to save a video with optional display
 in the preview area without loading a video player;
 **OFF** saves and displays the saved video. Running with ON also clears a preview
 from a previous execution. This switch only affects this node's preview.
+
+**auto_download OFF** (default) leaves downloading manual. Set **auto_download ON**
+to automatically download the saved video through your browser when the node
+returns its result. This works with `hide_preview` both ON and OFF. The file is
+also saved in ComfyUI's output directory as usual. Your browser may request
+permission for multiple automatic downloads. Existing workflows without this
+optional input default to OFF.
+
 Saved videos are always reported as standard `video` outputs for ComfyUI's
 **Media Assets > Generated**, independently of `hide_preview`. Restart ComfyUI,
 refresh the browser and run the save node again after updating. Historical
