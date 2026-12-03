@@ -241,8 +241,8 @@ class SaveVideoPreviewSwitchEncrypt(SaveVideoPreviewSwitch):
 
 class CreateSaveVideoExternalFFmpegEncrypt(CreateVideoExternalFFmpegEncrypt):
     DESCRIPTION = "Create encrypted video with a separate scaled preview and full-resolution manual/automatic download."
-    RETURN_TYPES = ("VIDEO", "STRING", "VIDEO", "STRING")
-    RETURN_NAMES = ("video", "report", "preview_video", "encrypted_id")
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("report", "encrypted_id")
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -272,11 +272,16 @@ class CreateSaveVideoExternalFFmpegEncrypt(CreateVideoExternalFFmpegEncrypt):
             if preview is not None:
                 preview._release()
             raise
+        # UI deliveries own independent ciphertext; source VIDEO objects are no
+        # longer exposed as outputs and can be released immediately.
+        video._release()
+        if preview is not None:
+            preview._release()
         download = {**saved["ui"]["ffmpeg_encrypted"][0], "download_only": True}
         return {"ui": {"ffmpeg_encrypted": [download, *created["ui"]["ffmpeg_encrypted"]],
                        "ffmpeg_hide_preview": [preview is None],
                        "ffmpeg_auto_download": [auto_download]},
-                "result": (video, report, preview, download["file"])}
+                "result": (report, download["file"])}
 
 
 NODE_CLASS_MAPPINGS = {

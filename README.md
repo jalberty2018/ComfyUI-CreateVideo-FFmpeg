@@ -30,10 +30,9 @@ Install the requirements, restart ComfyUI and refresh the browser. These nodes
 are independent of ImageRefPack; that extension is not required.
 
 Connect `IMAGE` and optional `AUDIO` to **Create & Download Video (Encrypt)**.
-It provides `video`, `report`, `preview_video` and `encrypted_id`. Both VIDEO
-outputs can feed Encrypt Preview. Download the full video directly from the
-combined node. Encrypted VIDEO objects reject plaintext filesystem saves;
-decoding into tensors remains available in memory.
+It provides `report` and `encrypted_id`. Preview and download are built into
+the node; there are no VIDEO output sockets. Download the full video directly
+from the combined node.
 
 The former separate Encrypt Create and Encrypt Save nodes have been removed.
 Replace them in existing workflows with the combined node.
@@ -303,7 +302,7 @@ fps, audio and output playback. On a CPU-only machine choose `libx264`.
 Encrypt Create and Save nodes. Set `filename_prefix`, MP4/MKV `format` and
 `auto_download`. The download always contains the full-resolution encoded video;
 `preview` and `preview_percent` control only the separate responsive preview,
-which has no download UI. Outputs: `video`, `report`, `preview_video`, `encrypted_id`.
+which has no download UI. Outputs: `report`, `encrypted_id`.
 The separate Encrypt Create and Save nodes are no longer registered. Storage and delivery use the same
 RAM-only processing and session-encrypted files as the other Encrypt nodes.
 

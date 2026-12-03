@@ -109,19 +109,19 @@ class EncryptTests(unittest.TestCase):
                 quality=20, nvenc_preset="p4", ffmpeg_path=self.ffmpeg,
                 preview=preview_enabled, preview_percent=50, auto_download=False,
                 disable_metadata=True)
-            video, _, preview, token = result["result"]
+            report, token = result["result"]
+            self.assertIn("Encrypted session storage", report)
+            self.assertEqual(self.nodes.CreateSaveVideoExternalFFmpegEncrypt.RETURN_NAMES, ("report", "encrypted_id"))
             entries = result["ui"]["ffmpeg_encrypted"]
             self.assertEqual(len(entries), 2 if preview_enabled else 1)
             self.assertTrue(entries[0]["download_only"])
             self.assertEqual(entries[0]["file"], token)
             data = self.store.read(token)[0]
-            self.assertEqual(data, video.encoded())
             self.assertEqual(len(self.decode(data, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")), 6 * 32 * 64 * 3)
             if preview_enabled:
-                self.assertEqual(preview.get_dimensions(), (32, 16))
+                preview_data = self.store.read(entries[1]["file"])[0]
+                self.assertEqual(len(self.decode(preview_data, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")), 6 * 16 * 32 * 3)
                 self.assertFalse(entries[1].get("download_only", False))
-            else:
-                self.assertIsNone(preview)
             self.assert_ciphertext_only()
 
     def test_large_workflow_metadata_remux_is_decodable(self):
