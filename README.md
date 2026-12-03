@@ -9,7 +9,8 @@ Copy this complete folder to the actual ComfyUI server's `custom_nodes` director
 and restart ComfyUI. Requires a recent ComfyUI providing
 `comfy_api.latest.InputImpl.VideoFromFile`; torch/numpy are supplied by ComfyUI.
 The original nodes need no additional Python packages. Encrypt variants require
-`cryptography`: install `requirements.txt` with ComfyUI's Python interpreter.
+`cryptography>=42` and `av>=17` (PyAV): install `requirements.txt` with
+ComfyUI's Python interpreter.
 FFmpeg is a separate prerequisite.
 
 On RunPod, set `VHS_FORCE_FFMPEG_PATH=/usr/bin/ffmpeg` in the ComfyUI process
@@ -29,13 +30,67 @@ Two additional nodes keep media encrypted on the ComfyUI server SSD:
 Install the requirements, restart ComfyUI and refresh the browser. These nodes
 are independent of ImageRefPack; that extension is not required.
 
-Connect `IMAGE` and optional `AUDIO` to **Create & Download Video (Encrypt)**.
-It provides `report` and `encrypted_id`. Preview and download are built into
-the node; there are no VIDEO output sockets. Download the full video directly
-from the combined node.
+### Create & Download Video (External FFmpeg / NVENC, Encrypt)
 
-The former separate Encrypt Create and Encrypt Save nodes have been removed.
-Replace them in existing workflows with the combined node.
+Node ID: `CreateSaveVideoExternalFFmpegEncrypt`.
+This node encodes the full video, optionally shows a separate scaled preview,
+and provides a manual or automatic download. No separate Save Video node is needed.
+
+1. Connect the image batch to `images` and, if needed, an `AUDIO` output to `audio`.
+2. Set `fps`, `encoder`, `quality` and the desired encoding options.
+3. Set `filename_prefix` and choose `mp4` or `mkv` in `format`.
+4. Enable `preview` to show the video inside the node. Set `preview_percent`
+   to control the preview resolution independently of the download.
+5. Set `auto_download` and run the workflow. When it is off, click
+   **Download video** to receive the full video manually.
+
+| Setting | Effect |
+| --- | --- |
+| `fps` | Frame rate; duration is image count divided by FPS. No frame interpolation. |
+| `encoder`, `quality` | Encoding of the full video. Lower quality values mean higher quality and usually larger files. |
+| `nvenc_preset`, `ffmpeg_path` | NVIDIA encoding preset and optional server FFmpeg executable path. |
+| `filename_prefix` | Download filename prefix, followed by a random suffix and extension. Slashes are replaced with underscores; this does not create an output folder. |
+| `format` | MP4 or MKV container for the full video, preserving the encoded video/audio streams. |
+| `auto_download` | On by default: starts the full-video download automatically. Off: waits for a manual click. |
+| `preview` | Generates a separate preview inside the node; off by default. Does not disable the full-video download. |
+| `preview_percent` | Preview width and height as a percentage of the original, default 50. Does not reduce download resolution or quality. |
+| `bit_depth`, `color_space` | Bit depth and input color space used for the full video. HDR previews are tone-mapped to SDR. |
+| `disable_metadata` | Omits embedded workflow/prompt metadata when enabled. ComfyUI's global metadata-disable setting is also respected. |
+| `mastering_display`, `content_light` | Optional HDR10 metadata for supported encoding settings; see the HDR instructions below. |
+
+Optional audio is included in the full download and preview. It is encoded as
+AAC at 192 kbps, padded with silence if too short, or trimmed to the video duration.
+
+The preview scales with the available node width and height. It has no download
+link or download menu. The separate download button/link always refers to the
+**full-resolution video**, including audio when supplied. Browser download
+permissions may affect automatic downloads; the manual link remains available.
+
+There are exactly two output sockets:
+
+| Output | Meaning |
+| --- | --- |
+| `report` | Text describing the encoding, full-video dimensions, FPS, duration and preview dimensions when enabled. |
+| `encrypted_id` | Opaque session ID of the full-video delivery. It is not a file path or a decryption key, and expires after receipt/cleanup. It can remain unconnected. |
+
+There are no `video` or `preview_video` output sockets. Preview and download
+are handled inside the node. The separate **Preview Video (No Save, Encrypt)**
+node remains registered for compatible encrypted VIDEO inputs, but is not
+needed or connected after this combined node.
+
+### Updating existing workflows
+
+The former **Create Video (External FFmpeg / NVENC, Encrypt)** and
+**Save Video (Preview Switch, Encrypt)** nodes have been removed from the nodelist.
+Replace that pair with the combined node, reconnect `images`/`audio`, and copy
+its encoding and download settings. Use `preview` instead of `hide_preview`;
+there is no separate `codec` selector because `encoder` controls the encoding.
+
+After updating, install the requirements in ComfyUI's Python environment,
+restart ComfyUI and refresh the browser with **Ctrl+F5**. Re-add the combined
+node if an older workflow still displays its removed VIDEO output sockets.
+
+### Encrypted storage and delivery
 
 Frames reach FFmpeg through stdin. Audio and already encoded video are supplied
 by a short-lived HTTP server bound exclusively to `127.0.0.1`, using an unguessable
@@ -66,12 +121,16 @@ Downloads/previews use `Cache-Control: no-store`; downloaded files on the user's
 computer are ordinary, unencrypted videos. The string output is an **encrypted_id**,
 not an output filesystem path.
 
-The underlying encrypted VIDEO stays available while its workflow/cache object is
-alive; acknowledging a browser delivery does not delete this reusable source.
-It is removed when released or on graceful server shutdown. After a crash/restart,
-regenerate: there is intentionally no key recovery. A crash may leave unreadable
-`.enc` files behind. These Encrypt nodes execute again on each queued run to avoid
-reusing expired browser delivery IDs; upstream generation can still be cached.
+The combined node releases its internal full-video and preview sources after
+creating independent encrypted browser deliveries. Only those pending deliveries
+need to remain on disk until receipt or expiry. After a crash/restart, regenerate:
+there is intentionally no key recovery. A crash may leave unreadable `.enc` files
+behind. These Encrypt nodes execute again on each queued run to avoid reusing
+expired browser delivery IDs; upstream generation can still be cached.
+
+Download metadata is muxed with PyAV into a seekable RAM buffer. This allows
+large embedded workflows to be written with valid MP4 headers without plaintext
+temporary files. Regenerate any damaged downloads produced by older versions.
 
 **Memory boundary:** this implementation buffers each encoded video in RAM while
 encoding, encrypting, decrypting or delivering it. The limit is 1 GiB per encoded
@@ -80,8 +139,7 @@ addition to input tensors. There is deliberately no plaintext disk fallback.
 Use shorter/lower-resolution clips if RAM is insufficient. The browser also needs
 RAM for the complete downloaded video.
 
-The SSD guarantee covers this Encrypt chain's own media handling. Other nodes that
-recreate/decode the VIDEO and save it can write plaintext. As with encrypted image
+The SSD guarantee covers this Encrypt chain's own media handling. Other nodes processing the same input images or audio can still write plaintext. As with encrypted image
 nodes, the host must not spool RAM to swap/core dumps. Protect the ComfyUI service
 and connection as usual; encryption at rest does not protect a compromised live
 process. No RunPod/GPU deployment is performed by installing these local files.
@@ -294,20 +352,3 @@ Run inside the same environment/container as ComfyUI:
 
 Then run a small image batch through the node into Save Video. Check frame count,
 fps, audio and output playback. On a CPU-only machine choose `libx264`.
-
-
-### Combined encrypted creation and download
-
-**Create & Download Video (External FFmpeg / NVENC, Encrypt)** combines the
-Encrypt Create and Save nodes. Set `filename_prefix`, MP4/MKV `format` and
-`auto_download`. The download always contains the full-resolution encoded video;
-`preview` and `preview_percent` control only the separate responsive preview,
-which has no download UI. Outputs: `report`, `encrypted_id`.
-The separate Encrypt Create and Save nodes are no longer registered. Storage and delivery use the same
-RAM-only processing and session-encrypted files as the other Encrypt nodes.
-
-
-Download metadata is muxed with PyAV (`av>=17`) into a seekable RAM buffer.
-This avoids invalid MP4 box sizes when embedded workflow metadata exceeds the
-FFmpeg pipe buffer. No plaintext temporary file is used. Update requirements
-and restart ComfyUI after upgrading; regenerate downloads created by the old muxer.
