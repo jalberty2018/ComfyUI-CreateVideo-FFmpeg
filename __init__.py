@@ -1,4 +1,8 @@
 from .nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
+from . import encrypted_nodes, encrypted_routes
+
+NODE_CLASS_MAPPINGS.update(encrypted_nodes.NODE_CLASS_MAPPINGS)
+NODE_DISPLAY_NAME_MAPPINGS.update(encrypted_nodes.NODE_DISPLAY_NAME_MAPPINGS)
 
 WEB_DIRECTORY = "./web"
 

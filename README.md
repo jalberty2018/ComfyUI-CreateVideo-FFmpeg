@@ -8,12 +8,85 @@ The built-in Create Video node is not modified or replaced.
 Copy this complete folder to the actual ComfyUI server's `custom_nodes` directory
 and restart ComfyUI. Requires a recent ComfyUI providing
 `comfy_api.latest.InputImpl.VideoFromFile`; torch/numpy are supplied by ComfyUI.
-No additional Python packages are needed. FFmpeg is a separate prerequisite.
+The original nodes need no additional Python packages. Encrypt variants require
+`cryptography`: install `requirements.txt` with ComfyUI's Python interpreter.
+FFmpeg is a separate prerequisite.
 
 On RunPod, set `VHS_FORCE_FFMPEG_PATH=/usr/bin/ffmpeg` in the ComfyUI process
 environment, or enter `/usr/bin/ffmpeg` in the node's `ffmpeg_path` field.
 Resolution priority: node field, environment variable, then `ffmpeg` on PATH.
 VideoHelperSuite does not need to be installed.
+
+## Encrypt variants
+
+Three additional nodes keep media encrypted on the ComfyUI server SSD:
+
+| Node ID | Display name |
+| --- | --- |
+| `CreateVideoExternalFFmpegNVENCEncrypt` | Create Video (External FFmpeg / NVENC, Encrypt) |
+| `PreviewVideoExternalFFmpegEncrypt` | Preview Video (No Save, Encrypt) |
+| `SaveVideoPreviewSwitchEncrypt` | Save Video (Preview Switch, Encrypt) |
+
+Install the requirements, restart ComfyUI and refresh the browser. These nodes
+are independent of ImageRefPack; that extension is not required.
+
+Connect `IMAGE -> Create Video (..., Encrypt) -> Save Video (..., Encrypt)`.
+The Create node accepts the usual optional AUDIO and provides `video`, `report`
+and `preview_video`. Either VIDEO output can feed Encrypt Preview or Encrypt Save.
+Encrypt Preview/Save reject ordinary VIDEO objects because their upstream nodes
+may already have written plaintext files. Calling the encrypted VIDEO's `save_to`
+with a filesystem path is also rejected: use Encrypt Save, not the ordinary Save
+Video node. Decoding the VIDEO into tensors remains available in memory.
+
+Frames reach FFmpeg through stdin. Audio and already encoded video are supplied
+by a short-lived HTTP server bound exclusively to `127.0.0.1`, using an unguessable
+URL and RAM-only byte-range responses. This server has no request logs and uses
+no temporary files. FFmpeg stdout and bounded stderr are drained concurrently
+in RAM; proxy environment variables and `FFREPORT` are removed for these media
+subprocesses. Only AES-256-GCM ciphertext is written under the configured temp
+directory's `ls-video-encrypted/<session>/`. Every artifact has its own random
+key and nonce; keys exist only in process RAM.
+
+Save supports **MP4 and MKV with codec auto**, preserving the encoded video/audio
+streams and optional workflow metadata. MP4 is fragmented to support pipe output;
+it does not use a disk-based `faststart` pass. Create and preview encoding disable
+B-frames to avoid a first-fragment audio/video timestamp offset. This can change
+compression efficiency/file size compared with the original nodes. Encoder,
+quality, 8/10-bit, color space and explicit HDR10 settings remain available. HDR
+scaled previews use the original SDR tone-mapping filters. Playback still depends
+on the browser's support for the selected codec/container; the download link is
+available regardless. MKV is generally a download format rather than a browser
+preview format.
+
+`auto_download` defaults to **on** for Encrypt Save. The browser receives a complete
+Blob before acknowledging removal of its encrypted delivery file and key. This
+confirms browser receipt, not that the user saved the file locally. Its download
+link remains usable until rerun, node removal or page reload. With hidden preview
+and auto-download off, transfer starts when the user clicks Download video.
+Unreceived delivery files expire after one hour (cleanup checks every minute).
+Downloads/previews use `Cache-Control: no-store`; downloaded files on the user's
+computer are ordinary, unencrypted videos. The string output is an **encrypted_id**,
+not an output filesystem path.
+
+The underlying encrypted VIDEO stays available while its workflow/cache object is
+alive; acknowledging a browser delivery does not delete this reusable source.
+It is removed when released or on graceful server shutdown. After a crash/restart,
+regenerate: there is intentionally no key recovery. A crash may leave unreadable
+`.enc` files behind. These Encrypt nodes execute again on each queued run to avoid
+reusing expired browser delivery IDs; upstream generation can still be cached.
+
+**Memory boundary:** this implementation buffers each encoded video in RAM while
+encoding, encrypting, decrypting or delivering it. The limit is 1 GiB per encoded
+artifact and 1 GiB for raw audio; peak RAM can be several times that size, in
+addition to input tensors. There is deliberately no plaintext disk fallback.
+Use shorter/lower-resolution clips if RAM is insufficient. The browser also needs
+RAM for the complete downloaded video.
+
+The SSD guarantee covers this Encrypt chain's own media handling. Other nodes that
+recreate/decode the VIDEO and save it can write plaintext. As with encrypted image
+nodes, the host must not spool RAM to swap/core dumps. Protect the ComfyUI service
+and connection as usual; encryption at rest does not protect a compromised live
+process. No RunPod/GPU deployment is performed by installing these local files.
 
 ## Workflow
 

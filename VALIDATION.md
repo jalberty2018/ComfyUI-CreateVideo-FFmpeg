@@ -1,5 +1,40 @@
 # Validation
 
+2026-12-03: Encrypt variants added. All 17 Python unittest cases (11 existing,
+6 new with multiple color/depth subcases) and 3 JavaScript tests pass locally.
+The Encrypt tests use real PyTorch tensors and the imageio-ffmpeg CPU executable;
+only the ComfyUI server/API are stubbed. Verified:
+
+- 8/10-bit sRGB/HLG/PQ encoding and scaled SDR previews through pipes.
+- AAC audio with padding, exact decoded video frame count, and MP4/MKV stream-copy
+  payload preservation, including workflow metadata.
+- No Python temporary media/stderr files: those APIs are made to fail in the
+  complete create/audio/preview/save chain test. Store artifacts contain ciphertext.
+- AES-GCM authentication failure after tampering; inability to read after key loss.
+- Cancellation, failed FFmpeg, encoded-size limits, output expiry, and rejection
+  of ordinary VIDEO inputs or plaintext save destinations.
+- Browser-delivery HTTP endpoints, no-store headers, acknowledgement deletion,
+  and preservation of the reusable encrypted VIDEO after download.
+- Frontend auto/manual download, preview mode, retry after failed transfer,
+  acknowledgement ordering and Blob URL cleanup.
+
+Fragmented MP4 with reordered B-frames exposed an initial timestamp offset in the
+audio test. Encrypt encoding now uses `-bf 0` and delayed movie headers; the test
+passes with the original frame count. B-frame compression efficiency is therefore
+not identical to the existing disk-based encoder.
+
+NVENC hardware, live ComfyUI/browser playback, RunPod and Ubuntu FFmpeg 6.1 have
+not been executed for the Encrypt variants. Native VIDEO decoding is delegated
+to ComfyUI's BytesIO-capable VideoFromFile; its runtime integration remains to be
+verified on a live installation.
+
+Commands (with requirements, torch, numpy, aiohttp and imageio-ffmpeg installed):
+
+```bash
+python -m unittest -v test_encrypted test_encoding
+node --test test_encrypted_frontend.mjs
+```
+
 2026-10-24: all 11 tests pass with Windows FFmpeg 7.1 (imageio-ffmpeg),
 NumPy tensors and ComfyUI stubs. Added real HLG/PQ preview encoding checks:
 BT.709 tags, changed pixel luminance, scaled dimensions and removal of HDR
