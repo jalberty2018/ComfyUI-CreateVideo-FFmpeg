@@ -55,11 +55,30 @@ class EncryptedFFmpegVideo(ExternalFFmpegVideo):
         metadata = {} if self.disable_metadata else metadata or {}
         if container == "mp4" and not metadata:
             return data
-        with memory_input(data) as url:
-            command = command_base(self.ffmpeg) + ["-i", url, "-map", "0:v:0", "-map", "0:a?", "-c", "copy"]
-            for key, value in metadata.items():
-                command += ["-metadata", f"{key}={value if isinstance(value, str) else json.dumps(value)}"]
-            return run_memory(command + output_args(container), interrupt=interrupt)
+        # MP4 metadata can exceed FFmpeg's AVIO buffer. Piped delay_moov
+        # then cannot seek back to patch box lengths and can emit a corrupt file
+        # despite exit code 0. A seekable RAM buffer allows the muxer to finalize
+        # every header, including large embedded workflows, without disk files.
+        import av
+        buffer = io.BytesIO()
+        with av.open(io.BytesIO(data), mode="r") as source:
+            with av.open(buffer, mode="w", format="matroska" if container == "mkv" else "mp4",
+                         options={"movflags": "frag_keyframe+delay_moov+default_base_moof+negative_cts_offsets+use_metadata_tags"} if container == "mp4" else {}) as target:
+                for key, value in metadata.items():
+                    target.metadata[str(key)] = value if isinstance(value, str) else json.dumps(value)
+                streams = {stream.index: target.add_stream_from_template(stream)
+                           for stream in source.streams if stream.type in ("video", "audio")}
+                for packet in source.demux():
+                    interrupt()
+                    if packet.dts is None or packet.stream.index not in streams:
+                        continue
+                    packet.stream = streams[packet.stream.index]
+                    target.mux(packet)
+                    if buffer.tell() > MAX_BYTES:
+                        raise ValueError("Encoded video exceeds the 1 GiB memory limit")
+        if buffer.getbuffer().nbytes > MAX_BYTES:
+            raise ValueError("Encoded video exceeds the 1 GiB memory limit")
+        return buffer.getvalue()
 
     def save_to(self, path, format="auto", codec="auto", metadata=None,
                 bit_depth=None, crf=None, color_space=None, preset=None):

@@ -124,6 +124,19 @@ class EncryptTests(unittest.TestCase):
                 self.assertIsNone(preview)
             self.assert_ciphertext_only()
 
+    def test_large_workflow_metadata_remux_is_decodable(self):
+        import av
+        video = self.create()["result"][0]
+        metadata = {"workflow": {"large_workflow": "workflow-node-data " * 10000}}
+        for container in ("mp4", "mkv"):
+            data = video.encoded(container, metadata)
+            with av.open(io.BytesIO(data)) as decoded:
+                saved = next(v for k, v in decoded.metadata.items() if k.lower() == "workflow")
+                self.assertEqual(json.loads(saved), metadata["workflow"])
+                self.assertEqual(len(list(decoded.decode(video=0))), 6)
+            self.assertEqual(len(self.decode(data, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")), 6 * 32 * 64 * 3)
+        self.assert_ciphertext_only()
+
     def test_color_depth_and_hdr_preview(self):
         for color in ("sRGB", "HDR", "HDR PQ"):
             for depth in (8, 10):

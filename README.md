@@ -306,3 +306,9 @@ Encrypt Create and Save nodes. Set `filename_prefix`, MP4/MKV `format` and
 which has no download UI. Outputs: `video`, `report`, `preview_video`, `encrypted_id`.
 The separate Encrypt Create and Save nodes are no longer registered. Storage and delivery use the same
 RAM-only processing and session-encrypted files as the other Encrypt nodes.
+
+
+Download metadata is muxed with PyAV (`av>=17`) into a seekable RAM buffer.
+This avoids invalid MP4 box sizes when embedded workflow metadata exceeds the
+FFmpeg pipe buffer. No plaintext temporary file is used. Update requirements
+and restart ComfyUI after upgrading; regenerate downloads created by the old muxer.
