@@ -64,7 +64,7 @@ class EncryptedFFmpegVideo(ExternalFFmpegVideo):
     def save_to(self, path, format="auto", codec="auto", metadata=None,
                 bit_depth=None, crf=None, color_space=None, preset=None):
         if not isinstance(path, io.BytesIO):
-            raise ValueError("Encrypted VIDEO cannot write plaintext files. Use Save Video (Preview Switch, Encrypt).")
+            raise ValueError("Encrypted VIDEO cannot write plaintext files. Use Create & Download Video (Encrypt).")
         source_codec = {"h264_nvenc": "h264", "libx264": "h264", "hevc_nvenc": "hevc",
                         "libx265": "hevc", "av1_nvenc": "av1"}[self.encoder]
         if value_of(codec) not in (None, "auto", source_codec):
@@ -77,7 +77,7 @@ class EncryptedFFmpegVideo(ExternalFFmpegVideo):
 
 def require_encrypted(video):
     if not isinstance(video, EncryptedFFmpegVideo):
-        raise ValueError("Connect a VIDEO from Create Video (External FFmpeg / NVENC, Encrypt). Ordinary VIDEO inputs may already have plaintext files.")
+        raise ValueError("Connect a VIDEO from Create & Download Video (External FFmpeg / NVENC, Encrypt). Ordinary VIDEO inputs may already have plaintext files.")
     video.store.check(video.token)
 
 
@@ -220,13 +220,51 @@ class SaveVideoPreviewSwitchEncrypt(SaveVideoPreviewSwitch):
                        "ffmpeg_auto_download": [auto_download]}, "result": (video, entry["file"])}
 
 
+class CreateSaveVideoExternalFFmpegEncrypt(CreateVideoExternalFFmpegEncrypt):
+    DESCRIPTION = "Create encrypted video with a separate scaled preview and full-resolution manual/automatic download."
+    RETURN_TYPES = ("VIDEO", "STRING", "VIDEO", "STRING")
+    RETURN_NAMES = ("video", "report", "preview_video", "encrypted_id")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        inputs = super().INPUT_TYPES()
+        inputs["required"].update({
+            "filename_prefix": ("STRING", {"default": "video/ComfyUI"}),
+            "format": (["mp4", "mkv"], {"default": "mp4"}),
+            "auto_download": ("BOOLEAN", {"default": True}),
+        })
+        inputs.setdefault("hidden", {}).update(prompt="PROMPT", extra_pnginfo="EXTRA_PNGINFO")
+        return inputs
+
+    def create_video(self, filename_prefix="video/ComfyUI", format="mp4", auto_download=True,
+                     prompt=None, extra_pnginfo=None, **kwargs):
+        if format not in ("mp4", "mkv"):
+            raise ValueError("Encrypt download supports MP4/MKV")
+        created = super().create_video(**kwargs)
+        video, report, preview = created["result"]
+        try:
+            saved = SaveVideoPreviewSwitchEncrypt().save_video(
+                video, filename_prefix, format, "auto", hide_preview=True,
+                prompt=prompt, extra_pnginfo=extra_pnginfo, auto_download=auto_download)
+        except BaseException:
+            for entry in created["ui"]["ffmpeg_encrypted"]:
+                release(get_store(), entry["file"])
+            video._release()
+            if preview is not None:
+                preview._release()
+            raise
+        download = {**saved["ui"]["ffmpeg_encrypted"][0], "download_only": True}
+        return {"ui": {"ffmpeg_encrypted": [download, *created["ui"]["ffmpeg_encrypted"]],
+                       "ffmpeg_hide_preview": [preview is None],
+                       "ffmpeg_auto_download": [auto_download]},
+                "result": (video, report, preview, download["file"])}
+
+
 NODE_CLASS_MAPPINGS = {
-    "CreateVideoExternalFFmpegNVENCEncrypt": CreateVideoExternalFFmpegEncrypt,
+    "CreateSaveVideoExternalFFmpegEncrypt": CreateSaveVideoExternalFFmpegEncrypt,
     "PreviewVideoExternalFFmpegEncrypt": PreviewVideoExternalFFmpegEncrypt,
-    "SaveVideoPreviewSwitchEncrypt": SaveVideoPreviewSwitchEncrypt,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "CreateVideoExternalFFmpegNVENCEncrypt": "Create Video (External FFmpeg / NVENC, Encrypt)",
+    "CreateSaveVideoExternalFFmpegEncrypt": "Create & Download Video (External FFmpeg / NVENC, Encrypt)",
     "PreviewVideoExternalFFmpegEncrypt": "Preview Video (No Save, Encrypt)",
-    "SaveVideoPreviewSwitchEncrypt": "Save Video (Preview Switch, Encrypt)",
 }

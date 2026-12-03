@@ -25,28 +25,38 @@ function clear(node) {
 app.registerExtension({
     name: "ExternalFFmpeg.Encrypt",
     beforeRegisterNodeDef(nodeType, nodeData) {
-        if (!["CreateVideoExternalFFmpegNVENCEncrypt", "PreviewVideoExternalFFmpegEncrypt", "SaveVideoPreviewSwitchEncrypt"].includes(nodeData.name)) return;
+        if (!["CreateSaveVideoExternalFFmpegEncrypt", "PreviewVideoExternalFFmpegEncrypt"].includes(nodeData.name)) return;
         const created = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             created?.apply(this, arguments);
             this._encryptedVideoPanel = document.createElement("div");
-            this._encryptedVideoPanel.style.cssText = "overflow:auto;max-height:420px";
+            this._encryptedVideoPanel.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden";
             this._encryptedVideoUrls = [];
-            const widget = this.addDOMWidget("encrypted_video", "custom", this._encryptedVideoPanel, { serialize: false });
-            if (widget) widget.computeSize = () => [300, this._encryptedVideoHeight || 44];
+            this.addDOMWidget("encrypted_video", "video", this._encryptedVideoPanel, {
+                serialize: false,
+                getMinHeight: () => this._encryptedVideoHidden ? 44 : 120,
+                getHeight: () => this._encryptedVideoHidden ? 44 : "100%",
+            });
         };
         const executed = nodeType.prototype.onExecuted;
         nodeType.prototype.onExecuted = function (message) {
             executed?.apply(this, arguments);
             clear(this);
             const generation = this._encryptedVideoGeneration;
-            const hidden = message.ffmpeg_hide_preview?.[0] ?? false;
+            const hidePanelPreview = message.ffmpeg_hide_preview?.[0] ?? false;
             const automatic = message.ffmpeg_auto_download?.[0] === true;
-            this._encryptedVideoHeight = hidden ? 60 : 280;
-            this.setSize?.([Math.max(this.size?.[0] || 0, 340), Math.max(this.size?.[1] || 0, hidden ? 200 : 460)]);
+            this._encryptedVideoHidden = hidePanelPreview;
+            const minimum = this.computeSize?.() || [340, hidePanelPreview ? 200 : 460];
+            this.setSize?.([Math.max(this.size?.[0] || 0, minimum[0]), Math.max(this.size?.[1] || 0, minimum[1])]);
+            this.setDirtyCanvas?.(true, true);
             for (const entry of message.ffmpeg_encrypted || []) {
+                const combined = nodeData.name === "CreateSaveVideoExternalFFmpegEncrypt";
+                const hidden = combined ? entry.download_only === true : hidePanelPreview;
+                const autoDownload = automatic && (!combined || entry.download_only === true);
                 const row = document.createElement("div");
-                const button = document.createElement("button"); button.textContent = "Download video";
+                row.style.cssText = `display:flex;flex:${hidden ? "0 0 44px" : "1"};flex-direction:column;min-width:0;min-height:0`;
+                const button = document.createElement("button");
+                button.textContent = hidden ? "Download video" : "Retry preview";
                 const status = document.createElement("span");
                 row.append(button, status); this._encryptedVideoPanel.append(row);
                 let ready = false;
@@ -59,11 +69,13 @@ app.registerExtension({
                         this._encryptedVideoUrls.push(url);
                         const link = document.createElement("a"); link.href = url;
                         link.download = entry.filename; link.textContent = `Download ${entry.filename}`;
-                        row.replaceChildren(link);
+                        row.replaceChildren(...(hidden ? [link] : []));
                         if (!hidden) {
                             const video = document.createElement("video");
                             video.controls = true; video.loop = true; video.muted = true; video.playsInline = true;
-                            video.style.cssText = "display:block;width:100%;max-height:260px;object-fit:contain";
+                            video.setAttribute("controlsList", "nodownload");
+                            video.oncontextmenu = (event) => event.preventDefault();
+                            video.style.cssText = "display:block;width:100%;height:100%;min-width:0;min-height:0;object-fit:contain";
                             video.src = url;
                             row.append(video);
                         }
@@ -76,8 +88,8 @@ app.registerExtension({
                         else console.warn(error.message);
                     }
                 };
-                button.onclick = () => { void receive(true); };
-                if (automatic || !hidden) void receive(automatic);
+                button.onclick = () => { void receive(hidden); };
+                if (autoDownload || !hidden) void receive(autoDownload);
             }
         };
         const removed = nodeType.prototype.onRemoved;

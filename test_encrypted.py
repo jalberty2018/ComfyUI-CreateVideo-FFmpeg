@@ -102,6 +102,28 @@ class EncryptTests(unittest.TestCase):
             self.assertTrue(shown["ui"]["ffmpeg_encrypted"])
             self.assert_ciphertext_only()
 
+    def test_combined_download_is_full_resolution_with_optional_preview(self):
+        for preview_enabled in (True, False):
+            result = self.nodes.CreateSaveVideoExternalFFmpegEncrypt().create_video(
+                images=torch.zeros(6, 32, 64, 3), fps=24, encoder="libx264",
+                quality=20, nvenc_preset="p4", ffmpeg_path=self.ffmpeg,
+                preview=preview_enabled, preview_percent=50, auto_download=False,
+                disable_metadata=True)
+            video, _, preview, token = result["result"]
+            entries = result["ui"]["ffmpeg_encrypted"]
+            self.assertEqual(len(entries), 2 if preview_enabled else 1)
+            self.assertTrue(entries[0]["download_only"])
+            self.assertEqual(entries[0]["file"], token)
+            data = self.store.read(token)[0]
+            self.assertEqual(data, video.encoded())
+            self.assertEqual(len(self.decode(data, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")), 6 * 32 * 64 * 3)
+            if preview_enabled:
+                self.assertEqual(preview.get_dimensions(), (32, 16))
+                self.assertFalse(entries[1].get("download_only", False))
+            else:
+                self.assertIsNone(preview)
+            self.assert_ciphertext_only()
+
     def test_color_depth_and_hdr_preview(self):
         for color in ("sRGB", "HDR", "HDR PQ"):
             for depth in (8, 10):

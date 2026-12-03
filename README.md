@@ -19,24 +19,24 @@ VideoHelperSuite does not need to be installed.
 
 ## Encrypt variants
 
-Three additional nodes keep media encrypted on the ComfyUI server SSD:
+Two additional nodes keep media encrypted on the ComfyUI server SSD:
 
 | Node ID | Display name |
 | --- | --- |
-| `CreateVideoExternalFFmpegNVENCEncrypt` | Create Video (External FFmpeg / NVENC, Encrypt) |
+| `CreateSaveVideoExternalFFmpegEncrypt` | Create & Download Video (External FFmpeg / NVENC, Encrypt) |
 | `PreviewVideoExternalFFmpegEncrypt` | Preview Video (No Save, Encrypt) |
-| `SaveVideoPreviewSwitchEncrypt` | Save Video (Preview Switch, Encrypt) |
 
 Install the requirements, restart ComfyUI and refresh the browser. These nodes
 are independent of ImageRefPack; that extension is not required.
 
-Connect `IMAGE -> Create Video (..., Encrypt) -> Save Video (..., Encrypt)`.
-The Create node accepts the usual optional AUDIO and provides `video`, `report`
-and `preview_video`. Either VIDEO output can feed Encrypt Preview or Encrypt Save.
-Encrypt Preview/Save reject ordinary VIDEO objects because their upstream nodes
-may already have written plaintext files. Calling the encrypted VIDEO's `save_to`
-with a filesystem path is also rejected: use Encrypt Save, not the ordinary Save
-Video node. Decoding the VIDEO into tensors remains available in memory.
+Connect `IMAGE` and optional `AUDIO` to **Create & Download Video (Encrypt)**.
+It provides `video`, `report`, `preview_video` and `encrypted_id`. Both VIDEO
+outputs can feed Encrypt Preview. Download the full video directly from the
+combined node. Encrypted VIDEO objects reject plaintext filesystem saves;
+decoding into tensors remains available in memory.
+
+The former separate Encrypt Create and Encrypt Save nodes have been removed.
+Replace them in existing workflows with the combined node.
 
 Frames reach FFmpeg through stdin. Audio and already encoded video are supplied
 by a short-lived HTTP server bound exclusively to `127.0.0.1`, using an unguessable
@@ -47,7 +47,7 @@ subprocesses. Only AES-256-GCM ciphertext is written under the configured temp
 directory's `ls-video-encrypted/<session>/`. Every artifact has its own random
 key and nonce; keys exist only in process RAM.
 
-Save supports **MP4 and MKV with codec auto**, preserving the encoded video/audio
+The combined node supports **MP4 and MKV without re-encoding**, preserving the encoded video/audio
 streams and optional workflow metadata. MP4 is fragmented to support pipe output;
 it does not use a disk-based `faststart` pass. Create and preview encoding disable
 B-frames to avoid a first-fragment audio/video timestamp offset. This can change
@@ -58,11 +58,10 @@ on the browser's support for the selected codec/container; the download link is
 available regardless. MKV is generally a download format rather than a browser
 preview format.
 
-`auto_download` defaults to **on** for Encrypt Save. The browser receives a complete
+`auto_download` defaults to **on** for the combined node. The browser receives a complete
 Blob before acknowledging removal of its encrypted delivery file and key. This
 confirms browser receipt, not that the user saved the file locally. Its download
-link remains usable until rerun, node removal or page reload. With hidden preview
-and auto-download off, transfer starts when the user clicks Download video.
+link remains usable until rerun, node removal or page reload. With auto-download off, transfer starts when the user clicks Download video.
 Unreceived delivery files expire after one hour (cleanup checks every minute).
 Downloads/previews use `Cache-Control: no-store`; downloaded files on the user's
 computer are ordinary, unencrypted videos. The string output is an **encrypted_id**,
@@ -296,3 +295,14 @@ Run inside the same environment/container as ComfyUI:
 
 Then run a small image batch through the node into Save Video. Check frame count,
 fps, audio and output playback. On a CPU-only machine choose `libx264`.
+
+
+### Combined encrypted creation and download
+
+**Create & Download Video (External FFmpeg / NVENC, Encrypt)** combines the
+Encrypt Create and Save nodes. Set `filename_prefix`, MP4/MKV `format` and
+`auto_download`. The download always contains the full-resolution encoded video;
+`preview` and `preview_percent` control only the separate responsive preview,
+which has no download UI. Outputs: `video`, `report`, `preview_video`, `encrypted_id`.
+The separate Encrypt Create and Save nodes are no longer registered. Storage and delivery use the same
+RAM-only processing and session-encrypted files as the other Encrypt nodes.
