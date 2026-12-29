@@ -5,6 +5,7 @@ import math
 import re
 import secrets
 import weakref
+from contextlib import closing, nullcontext
 from fractions import Fraction
 
 import torch
@@ -12,7 +13,7 @@ import comfy.model_management
 import comfy.utils
 from comfy_api.latest import InputImpl
 
-from .nodes import (CreateVideoExternalFFmpeg, ExternalFFmpegVideo,
+from .nodes import (CreateVideoExternalFFmpeg, CreateVideoRTXExternalFFmpeg, ExternalFFmpegVideo,
                     PreviewVideoExternalFFmpeg, SaveVideoPreviewSwitch,
                     encoding_settings, hdr10_args, preview_color_args,
                     resolve_ffmpeg, check_pixel_format, value_of)
@@ -113,20 +114,15 @@ class CreateVideoExternalFFmpegEncrypt(CreateVideoExternalFFmpeg):
         # UI delivery IDs are disposable; upstream generation can still be cached.
         return float("nan")
 
-    def create_video(self, images, fps, encoder, quality, nvenc_preset, ffmpeg_path="", audio=None,
+    def _encode(self, source, count, height, width, fps, encoder, quality, nvenc_preset, ffmpeg_path="", audio=None,
                      bit_depth="auto", color_space="sRGB", preview=False, preview_percent=50,
                      disable_metadata=False, mastering_display="", content_light=""):
         if not math.isfinite(preview_percent) or not 1 <= preview_percent <= 100:
             raise ValueError("preview_percent must be between 1 and 100")
         encoder, depth, color_args = encoding_settings(encoder, bit_depth, color_space)
         metadata_args = hdr10_args(encoder, depth, color_space, mastering_display, content_light)
-        if not math.isfinite(fps) or not 1 <= fps <= 240:
-            raise ValueError("fps must be between 1 and 240")
         if not 1 <= quality <= 51 or nvenc_preset not in {f"p{i}" for i in range(1, 8)}:
             raise ValueError("Invalid quality or NVENC preset")
-        if images.ndim != 4 or images.shape[-1] != 3 or images.shape[0] < 1:
-            raise ValueError("Expected a nonempty IMAGE batch [frames, height, width, 3]")
-        count, height, width, _ = images.shape
         if width < 2 or height < 2 or width % 2 or height % 2:
             raise ValueError("Video dimensions must be positive even numbers")
         ffmpeg = resolve_ffmpeg(ffmpeg_path)
@@ -142,14 +138,16 @@ class CreateVideoExternalFFmpegEncrypt(CreateVideoExternalFFmpeg):
             audio_data = waveform[0].detach().to(device="cpu", dtype=torch.float32).transpose(0, 1).contiguous().numpy().astype("<f4", copy=False).tobytes()
         progress = comfy.utils.ProgressBar(count)
         def frames():
-            for frame in images:
-                interrupt()
-                if depth == 10:
-                    pixels = frame.detach().to(device="cpu", dtype=torch.float32).clamp(0, 1).mul(65535).round().contiguous().numpy().astype("<u2")
-                else:
-                    pixels = frame.detach().clamp(0, 1).mul(255).round().to(device="cpu", dtype=torch.uint8).contiguous().numpy()
-                yield pixels.tobytes()
-                progress.update(1)
+            # CUDA contexts are thread-local. Release a suspended RTX producer on the pipe writer.
+            with torch.inference_mode(), closing(source) if hasattr(source, "close") else nullcontext():
+                for frame in source:
+                    interrupt()
+                    if depth == 10:
+                        pixels = frame.detach().to(device="cpu", dtype=torch.float32).clamp(0, 1).mul(65535).round().contiguous().numpy().astype("<u2")
+                    else:
+                        pixels = frame.detach().clamp(0, 1).mul(255).round().to(device="cpu", dtype=torch.uint8).contiguous().numpy()
+                    yield pixels.tobytes()
+                    progress.update(1)
         with memory_input(audio_data) as audio_url:
             command = command_base(ffmpeg) + ["-f", "rawvideo", "-pixel_format", "rgb48le" if depth == 10 else "rgb24",
                 "-video_size", f"{width}x{height}", "-framerate", f"{rate.numerator}/{rate.denominator}", "-i", "pipe:0"]
@@ -255,11 +253,13 @@ class CreateSaveVideoExternalFFmpegEncrypt(CreateVideoExternalFFmpegEncrypt):
         inputs.setdefault("hidden", {}).update(prompt="PROMPT", extra_pnginfo="EXTRA_PNGINFO")
         return inputs
 
+    _create_source = CreateVideoExternalFFmpeg.create_video
+
     def create_video(self, filename_prefix="video/ComfyUI", format="mp4", auto_download=True,
                      prompt=None, extra_pnginfo=None, **kwargs):
         if format not in ("mp4", "mkv"):
             raise ValueError("Encrypt download supports MP4/MKV")
-        created = super().create_video(**kwargs)
+        created = self._create_source(**kwargs)
         video, report, preview = created["result"]
         try:
             saved = SaveVideoPreviewSwitchEncrypt().save_video(
@@ -284,11 +284,19 @@ class CreateSaveVideoExternalFFmpegEncrypt(CreateVideoExternalFFmpegEncrypt):
                 "result": (report, download["file"])}
 
 
+class CreateSaveVideoRTXExternalFFmpegEncrypt(CreateSaveVideoExternalFFmpegEncrypt, CreateVideoRTXExternalFFmpeg):
+    DESCRIPTION = "Stream RTX upscaled and interpolated frames to NVENC for encrypted preview and download."
+    FUNCTION = "create_video"
+    _create_source = CreateVideoRTXExternalFFmpeg.create_rtx_video
+
+
 NODE_CLASS_MAPPINGS = {
+    "CreateSaveVideoRTXExternalFFmpegEncrypt": CreateSaveVideoRTXExternalFFmpegEncrypt,
     "CreateSaveVideoExternalFFmpegEncrypt": CreateSaveVideoExternalFFmpegEncrypt,
     "PreviewVideoExternalFFmpegEncrypt": PreviewVideoExternalFFmpegEncrypt,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "CreateSaveVideoRTXExternalFFmpegEncrypt": "Create & Download Video (RTX Upscale + Interpolation / NVENC, Encrypt)",
     "CreateSaveVideoExternalFFmpegEncrypt": "Create & Download Video (External FFmpeg / NVENC, Encrypt)",
     "PreviewVideoExternalFFmpegEncrypt": "Preview Video (No Save, Encrypt)",
 }

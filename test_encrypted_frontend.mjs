@@ -101,9 +101,10 @@ test("preview fills available node space and has no download UI", async () => {
 });
 
 
-test("combined node downloads only the full video and keeps preview separate", async () => {
+for (const name of ["CreateSaveVideoExternalFFmpegEncrypt", "CreateSaveVideoRTXExternalFFmpegEncrypt"]) {
+test(name + " downloads only the full video and keeps preview separate", async () => {
     for (const automatic of [false, true]) {
-        const f = fixture(false, "CreateSaveVideoExternalFFmpegEncrypt");
+        const f = fixture(false, name);
         f.node.onExecuted({ ffmpeg_encrypted: [
             { file: "lsvideo/full", filename: "full.mp4", download_only: true },
             { file: "lsvideo/preview", filename: "preview.mp4" },
@@ -120,3 +121,4 @@ test("combined node downloads only the full video and keeps preview separate", a
         assert.equal(f.node.widgetOptions.getHeight(), "100%");
     }
 });
+}

@@ -103,8 +103,12 @@ def run_memory(command, chunks=(), interrupt=lambda: None):
 
     def write():
         try:
-            for chunk in chunks:
-                process.stdin.write(chunk)
+            try:
+                for chunk in chunks:
+                    process.stdin.write(chunk)
+            finally:
+                if hasattr(chunks, "close"):
+                    chunks.close()
         except BrokenPipeError:
             pass
         except BaseException as error:

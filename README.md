@@ -23,6 +23,12 @@ python -m pip install "nvidia-vfx>=0.2"
 The node requires CUDA, a GPU supported by the selected VFX effects, and FFmpeg with the selected
 NVENC encoder. The separate ComfyUI Nvidia VFX Nodes extension is optional.
 
+For the encrypted download workflow, select **Create & Download Video (RTX Upscale + Interpolation / NVENC, Encrypt)**.
+Connect the source RGB images and optional audio, enter the source FPS, then select the resolution scale and frame
+multiplier. The node streams the processed frames into the encrypted variant's FFmpeg pipeline and provides its
+usual full-resolution download, optional preview, report and encrypted ID. The existing 1 GiB limit applies
+to each encoded in-memory output. Install both the RTX dependency above and the Encrypt dependencies below.
+
 ## Install
 
 Copy this complete folder to the actual ComfyUI server's `custom_nodes` directory

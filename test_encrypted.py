@@ -74,6 +74,29 @@ class EncryptTests(unittest.TestCase):
             self.assertEqual(file.suffix, ".enc")
             self.assertNotIn(b"ftyp", file.read_bytes()[:64])
 
+    def test_rtx_encrypt_download_pipeline(self):
+        node = self.nodes.CreateSaveVideoRTXExternalFFmpegEncrypt()
+        inputs = node.INPUT_TYPES()["required"]
+        self.assertIn("frame_multiplier", inputs)
+        self.assertIn("auto_download", inputs)
+        frames = (torch.zeros(32, 64, 3) for _ in range(5))
+        cpu_encoding = self.nodes.encoding_settings("libx264", 8, "sRGB")
+        with patch.dict(sys.modules, {"nvvfx": types.ModuleType("nvvfx")}), patch.object(
+            self.nodes.comfy.model_management, "get_torch_device", return_value=torch.device("cuda"), create=True
+        ), patch.object(node, "_rtx_frames", return_value=frames), patch.object(
+            self.nodes, "encoding_settings", return_value=cpu_encoding
+        ):
+            result = getattr(node, node.FUNCTION)(
+                images=torch.zeros(3, 16, 32, 3), fps=24, encoder="h264_nvenc", quality=20,
+                nvenc_preset="p4", scale=2, vsr_quality="ULTRA", strength=1, frame_multiplier=2,
+                interpolation_mode="MEDIUM", automatic_shot_change_detection=True, ffmpeg_path=self.ffmpeg,
+                auto_download=False)
+        report, token = result["result"]
+        self.assertIn("64x32; fps: 48", report)
+        pixels = self.decode(self.store.read(token)[0], "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")
+        self.assertEqual(len(pixels), 5 * 64 * 32 * 3)
+        self.assert_ciphertext_only()
+
     def test_create_audio_preview_save_no_plaintext_and_source_survives_ack(self):
         # All Python temp-file APIs must remain unused by the Encrypt chain.
         with patch.object(tempfile, "mkstemp", side_effect=AssertionError("plaintext tempfile")), \

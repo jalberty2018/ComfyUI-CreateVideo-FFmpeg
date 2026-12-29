@@ -25,7 +25,8 @@ function clear(node) {
 app.registerExtension({
     name: "ExternalFFmpeg.Encrypt",
     beforeRegisterNodeDef(nodeType, nodeData) {
-        if (!["CreateSaveVideoExternalFFmpegEncrypt", "PreviewVideoExternalFFmpegEncrypt"].includes(nodeData.name)) return;
+        const combined = ["CreateSaveVideoExternalFFmpegEncrypt", "CreateSaveVideoRTXExternalFFmpegEncrypt"].includes(nodeData.name);
+        if (!combined && nodeData.name !== "PreviewVideoExternalFFmpegEncrypt") return;
         const created = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             created?.apply(this, arguments);
@@ -50,7 +51,6 @@ app.registerExtension({
             this.setSize?.([Math.max(this.size?.[0] || 0, minimum[0]), Math.max(this.size?.[1] || 0, minimum[1])]);
             this.setDirtyCanvas?.(true, true);
             for (const entry of message.ffmpeg_encrypted || []) {
-                const combined = nodeData.name === "CreateSaveVideoExternalFFmpegEncrypt";
                 const hidden = combined ? entry.download_only === true : hidePanelPreview;
                 const autoDownload = automatic && (!combined || entry.download_only === true);
                 const row = document.createElement("div");
