@@ -3,6 +3,26 @@
 Independent ComfyUI custom node. ID: `CreateVideoExternalFFmpegNVENC`.
 The built-in Create Video node is not modified or replaced.
 
+## RTX upscale, interpolation and NVENC
+
+Connect the source RGB IMAGE batch to **Create Video (RTX Upscale + Interpolation / NVENC)** under
+**video/External FFmpeg**. Connect its video output to Save Video with codec set to auto.
+Use the original clip's FPS. For example, 1080 frames at 24 FPS with a frame multiplier of 2
+produce 2159 frames at 48 FPS. Set the multiplier to 1 for upscale-only encoding.
+
+The node uses the RGB8 VFX path and encodes 8-bit sRGB. It pipes each output frame to FFmpeg.
+The source IMAGE batch stays allocated, while intermediate frame storage is bounded independently
+of clip length. Optional audio and preview use the same encoder pipeline as the original node.
+
+Install the optional RTX dependency with ComfyUI's Python interpreter if needed:
+
+```bash
+python -m pip install "nvidia-vfx>=0.2"
+```
+
+The node requires CUDA, a GPU supported by the selected VFX effects, and FFmpeg with the selected
+NVENC encoder. The separate ComfyUI Nvidia VFX Nodes extension is optional.
+
 ## Install
 
 Copy this complete folder to the actual ComfyUI server's `custom_nodes` directory

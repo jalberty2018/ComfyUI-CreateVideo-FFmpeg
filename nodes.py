@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 from fractions import Fraction
+from contextlib import ExitStack, closing
 
 import torch
 import folder_paths
@@ -236,17 +237,24 @@ class CreateVideoExternalFFmpeg:
     def create_video(self, images, fps, encoder, quality, nvenc_preset, ffmpeg_path="", audio=None,
                      bit_depth="auto", color_space="sRGB", preview=False, preview_percent=50, disable_metadata=False,
                      mastering_display="", content_light=""):
+        if images.ndim != 4 or images.shape[-1] != 3 or images.shape[0] < 1:
+            raise ValueError("Expected a nonempty IMAGE batch [frames, height, width, 3] (RGB).")
+        count, height, width, _ = images.shape
+        if not math.isfinite(fps) or not 1 <= fps <= 240:
+            raise ValueError("fps must be between 1 and 240")
+        return self._encode(images, count, height, width, fps, encoder, quality, nvenc_preset, ffmpeg_path,
+                            audio, bit_depth, color_space, preview, preview_percent, disable_metadata,
+                            mastering_display, content_light)
+
+    def _encode(self, frames, count, height, width, fps, encoder, quality, nvenc_preset, ffmpeg_path="",
+                audio=None, bit_depth="auto", color_space="sRGB", preview=False, preview_percent=50,
+                disable_metadata=False, mastering_display="", content_light=""):
         if not math.isfinite(preview_percent) or not 1 <= preview_percent <= 100:
             raise ValueError("preview_percent must be between 1 and 100")
         encoder, bit_depth, color_args = encoding_settings(encoder, bit_depth, color_space)
         metadata_args = hdr10_args(encoder, bit_depth, color_space, mastering_display, content_light)
-        if not math.isfinite(fps) or not 1 <= fps <= 240:
-            raise ValueError("fps must be between 1 and 240")
         if not 1 <= quality <= 51 or nvenc_preset not in {f"p{i}" for i in range(1, 8)}:
             raise ValueError("Invalid quality or NVENC preset")
-        if images.ndim != 4 or images.shape[-1] != 3 or images.shape[0] < 1:
-            raise ValueError("Expected a nonempty IMAGE batch [frames, height, width, 3] (RGB).")
-        count, height, width, _ = images.shape
         if width < 2 or height < 2 or width % 2 or height % 2:
             raise ValueError("Video width and height must be positive even numbers for YUV 4:2:0. Resize images first.")
         ffmpeg = resolve_ffmpeg(ffmpeg_path)
@@ -290,7 +298,7 @@ class CreateVideoExternalFFmpeg:
                     progress = comfy.utils.ProgressBar(count)
                     try:
                         try:
-                            for frame in images:
+                            for frame in frames:
                                 comfy.model_management.throw_exception_if_processing_interrupted()
                                 if bit_depth == 10:
                                     # Convert to float32 before scaling (float16 overflows at 65535).
@@ -352,6 +360,88 @@ class CreateVideoExternalFFmpeg:
             if os.path.exists(output):
                 os.unlink(output)
             raise
+
+
+class CreateVideoRTXExternalFFmpeg(CreateVideoExternalFFmpeg):
+    DESCRIPTION = "Upscale each RGB frame with RTX VFX, generate intermediate frames and stream directly to NVENC."
+    FUNCTION = "create_rtx_video"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        inputs = super().INPUT_TYPES()
+        required = inputs["required"]
+        required["fps"] = ("FLOAT", {"default": 30.0, "min": 1.0, "max": 240.0, "step": 0.01,
+                                     "tooltip": "Source frame rate. Output FPS = source FPS × frame multiplier."})
+        required["encoder"] = (["h264_nvenc", "hevc_nvenc", "av1_nvenc"],)
+        required.update({
+            "scale": ("FLOAT", {"default": 1.333, "min": 1.0, "max": 4.0, "step": 0.001}),
+            "vsr_quality": (["ULTRA", "HIGH", "MEDIUM", "LOW"],),
+            "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+            "frame_multiplier": ("INT", {"default": 2, "min": 1, "max": 16}),
+            "interpolation_mode": (["MEDIUM", "HIGH", "LOW"],),
+            "automatic_shot_change_detection": ("BOOLEAN", {"default": True}),
+        })
+        # These effects use the SDK's RGB8 path.
+        for name in ("bit_depth", "color_space", "mastering_display", "content_light"):
+            del inputs["optional"][name]
+        return inputs
+
+    def create_rtx_video(self, images, fps, encoder, quality, nvenc_preset, scale, vsr_quality, strength,
+                         frame_multiplier, interpolation_mode, automatic_shot_change_detection, **options):
+        if images.ndim != 4 or images.shape[0] < 1 or images.shape[-1] != 3:
+            raise ValueError("Expected a nonempty RGB IMAGE batch.")
+        if not 1 <= fps <= 240 or not 1 <= scale <= 4 or not 1 <= frame_multiplier <= 16:
+            raise ValueError("Invalid source FPS, resolution scale or frame multiplier.")
+        if encoder not in ("h264_nvenc", "hevc_nvenc", "av1_nvenc"):
+            raise ValueError("Select an NVENC video encoder.")
+        try:
+            import nvvfx
+        except ImportError as exc:
+            raise RuntimeError("Install nvidia-vfx>=0.2 in the ComfyUI Python environment to use RTX VFX.") from exc
+
+        device = comfy.model_management.get_torch_device()
+        if device.type != "cuda":
+            raise RuntimeError("RTX VFX requires a CUDA device.")
+        count, height, width, _ = images.shape
+        width = max(8, round(int(width * scale) / 8) * 8)
+        height = max(8, round(int(height * scale) / 8) * 8)
+        frames = self._rtx_frames(nvvfx, images, device, width, height, vsr_quality, strength,
+                                  frame_multiplier, interpolation_mode, automatic_shot_change_detection)
+        with closing(frames):
+            return self._encode(frames, (count - 1) * frame_multiplier + 1, height, width,
+                                fps * frame_multiplier, encoder, quality, nvenc_preset, **options)
+
+    @staticmethod
+    def _rtx_frames(sdk, images, device, width, height, quality, strength, multiplier, mode, detect_cuts):
+        index = device.index if device.index is not None else torch.cuda.current_device()
+        with torch.cuda.device(device), ExitStack() as stack:
+            upscale = stack.enter_context(sdk.VideoSuperRes(quality=sdk.QualityLevel[quality], strength=strength,
+                                          device=index, image_encoding=sdk.ImageEncoding.RGB8))
+            upscale.output_width = width
+            upscale.output_height = height
+            upscale.load()
+            interpolate = None
+            if multiplier > 1 and len(images) > 1:
+                interpolate = stack.enter_context(sdk.VideoFrameGeneration(
+                    mode=sdk.VideoFrameGeneration.Mode[mode], automatic_shot_change_detection_enabled=detect_cuts,
+                    device=index, image_encoding=sdk.ImageEncoding.RGB8))
+                interpolate.input_width = width
+                interpolate.input_height = height
+                interpolate.frame_multiplier = multiplier
+                interpolate.load()
+
+            previous = None
+            for image in images:
+                comfy.model_management.throw_exception_if_processing_interrupted()
+                source = image.to(device=device, dtype=torch.float32).movedim(-1, 0).contiguous()
+                # The SDK may reuse its output buffer on the next run.
+                current = torch.from_dlpack(upscale.run(source).image).clone().contiguous()
+                if previous is not None and interpolate is not None:
+                    for step in range(1, multiplier):
+                        result = interpolate.run(previous, current, frame_index=step, shot_change=False)
+                        yield torch.from_dlpack(result.image).movedim(0, -1)
+                previous = current
+                yield current.movedim(0, -1)
 
 
 class PreviewVideoExternalFFmpeg:
@@ -446,11 +536,13 @@ class SaveVideoPreviewSwitch:
 
 
 NODE_CLASS_MAPPINGS = {
+    "CreateVideoRTXExternalFFmpeg": CreateVideoRTXExternalFFmpeg,
     "CreateVideoExternalFFmpegNVENC": CreateVideoExternalFFmpeg,
     "SaveVideoPreviewSwitch": SaveVideoPreviewSwitch,
     "PreviewVideoExternalFFmpeg": PreviewVideoExternalFFmpeg,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "CreateVideoRTXExternalFFmpeg": "Create Video (RTX Upscale + Interpolation / NVENC)",
     "CreateVideoExternalFFmpegNVENC": "Create Video (External FFmpeg / NVENC)",
     "SaveVideoPreviewSwitch": "Save Video (Preview Switch)",
     "PreviewVideoExternalFFmpeg": "Preview Video (No Save)",

@@ -313,6 +313,49 @@ class EncodingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.node.encoding_settings("h264_nvenc", 10, "sRGB")
 
+    def test_rtx_frame_order_with_reused_sdk_buffer(self):
+        from contextlib import nullcontext
+
+        class Frame:
+            def __init__(self, value):
+                self.value = value
+
+            def to(self, **kwargs):
+                return self
+
+            def movedim(self, *args):
+                return self
+
+            def contiguous(self):
+                return self
+
+            def clone(self):
+                return Frame(self.value)
+
+        buffer = Frame(0)
+
+        def upscale(source):
+            buffer.value = source.value
+            return types.SimpleNamespace(image=buffer)
+
+        def interpolate(a, b, frame_index, shot_change):
+            return types.SimpleNamespace(image=Frame(a.value + (b.value - a.value) * frame_index / 3))
+
+        vsr = types.SimpleNamespace(run=upscale, load=lambda: None)
+        vfi = types.SimpleNamespace(run=interpolate, load=lambda: None)
+        generation = lambda **kwargs: nullcontext(vfi)
+        generation.Mode = {"MEDIUM": 0}
+        sdk = types.SimpleNamespace(VideoSuperRes=lambda **kwargs: nullcontext(vsr), VideoFrameGeneration=generation,
+                                    QualityLevel={"ULTRA": 0}, ImageEncoding=types.SimpleNamespace(RGB8=0))
+        torch = types.SimpleNamespace(cuda=types.SimpleNamespace(device=lambda d: nullcontext()), float32=0,
+                                      from_dlpack=lambda frame: frame)
+        with patch.object(self.node, "torch", torch):
+            for values, multiplier, expected in [([0, 3, 6], 3, range(7)), ([3], 2, [3]), ([3, 6], 1, [3, 6])]:
+                frames = self.node.CreateVideoRTXExternalFFmpeg._rtx_frames(
+                    sdk, [Frame(v) for v in values], types.SimpleNamespace(index=0), 16, 16,
+                    "ULTRA", 1, multiplier, "MEDIUM", True)
+                self.assertEqual([frame.value for frame in frames], list(expected))
+
     def test_invalid_settings_and_missing_encoder(self):
         for values in [("libx264", 12, "sRGB"), ("libx264", 8, "invalid"), ("invalid", 8, "sRGB")]:
             with self.assertRaises(ValueError):
