@@ -80,14 +80,12 @@ class EncryptTests(unittest.TestCase):
         self.assertIn("frame_multiplier", inputs)
         self.assertIn("auto_download", inputs)
         frames = (torch.zeros(32, 64, 3) for _ in range(5))
-        cpu_encoding = self.nodes.encoding_settings("libx264", 8, "sRGB")
+        self.assertEqual(inputs["encoder"], self.nodes.CreateVideoExternalFFmpeg.INPUT_TYPES()["required"]["encoder"])
         with patch.dict(sys.modules, {"nvvfx": types.ModuleType("nvvfx")}), patch.object(
             self.nodes.comfy.model_management, "get_torch_device", return_value=torch.device("cuda"), create=True
-        ), patch.object(node, "_rtx_frames", return_value=frames), patch.object(
-            self.nodes, "encoding_settings", return_value=cpu_encoding
-        ):
+        ), patch.object(node, "_rtx_frames", return_value=frames):
             result = getattr(node, node.FUNCTION)(
-                images=torch.zeros(3, 16, 32, 3), fps=24, encoder="h264_nvenc", quality=20,
+                images=torch.zeros(3, 16, 32, 3), fps=24, encoder="libx264", quality=20,
                 nvenc_preset="p4", scale=2, vsr_quality="ULTRA", strength=1, frame_multiplier=2,
                 interpolation_mode="MEDIUM", automatic_shot_change_detection=True, ffmpeg_path=self.ffmpeg,
                 auto_download=False)

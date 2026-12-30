@@ -363,7 +363,7 @@ class CreateVideoExternalFFmpeg:
 
 
 class CreateVideoRTXExternalFFmpeg(CreateVideoExternalFFmpeg):
-    DESCRIPTION = "Upscale each RGB frame with RTX VFX, generate intermediate frames and stream directly to NVENC."
+    DESCRIPTION = "Upscale each RGB frame with RTX VFX, generate intermediate frames and stream directly to the selected FFmpeg encoder."
     FUNCTION = "create_rtx_video"
 
     @classmethod
@@ -372,7 +372,6 @@ class CreateVideoRTXExternalFFmpeg(CreateVideoExternalFFmpeg):
         required = inputs["required"]
         required["fps"] = ("FLOAT", {"default": 30.0, "min": 1.0, "max": 240.0, "step": 0.01,
                                      "tooltip": "Source frame rate. Output FPS = source FPS × frame multiplier."})
-        required["encoder"] = (["h264_nvenc", "hevc_nvenc", "av1_nvenc"],)
         required.update({
             "scale": ("FLOAT", {"default": 1.333, "min": 1.0, "max": 4.0, "step": 0.001}),
             "vsr_quality": (["ULTRA", "HIGH", "MEDIUM", "LOW"],),
@@ -392,8 +391,6 @@ class CreateVideoRTXExternalFFmpeg(CreateVideoExternalFFmpeg):
             raise ValueError("Expected a nonempty RGB IMAGE batch.")
         if not 1 <= fps <= 240 or not 1 <= scale <= 4 or not 1 <= frame_multiplier <= 16:
             raise ValueError("Invalid source FPS, resolution scale or frame multiplier.")
-        if encoder not in ("h264_nvenc", "hevc_nvenc", "av1_nvenc"):
-            raise ValueError("Select an NVENC video encoder.")
         try:
             import nvvfx
         except ImportError as exc:

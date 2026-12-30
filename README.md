@@ -21,7 +21,9 @@ python -m pip install "nvidia-vfx>=0.2"
 ```
 
 The node requires CUDA, a GPU supported by the selected VFX effects, and FFmpeg with the selected
-NVENC encoder. The separate ComfyUI Nvidia VFX Nodes extension is optional.
+video encoder. Both RTX nodes offer the original encoder menu. For these 8-bit outputs, auto selects
+h264_nvenc when NVENC_ENABLED_HOST is present and libx264 otherwise. Select libx264 or libx265
+for CPU encoding. Upscaling and frame interpolation still run on the NVIDIA GPU. The separate ComfyUI Nvidia VFX Nodes extension is optional.
 
 For the encrypted download workflow, select **Create & Download Video (RTX Upscale + Interpolation / NVENC, Encrypt)**.
 Connect the source RGB images and optional audio, enter the source FPS, then select the resolution scale and frame

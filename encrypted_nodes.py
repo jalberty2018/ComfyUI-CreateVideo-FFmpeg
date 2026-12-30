@@ -285,7 +285,7 @@ class CreateSaveVideoExternalFFmpegEncrypt(CreateVideoExternalFFmpegEncrypt):
 
 
 class CreateSaveVideoRTXExternalFFmpegEncrypt(CreateSaveVideoExternalFFmpegEncrypt, CreateVideoRTXExternalFFmpeg):
-    DESCRIPTION = "Stream RTX upscaled and interpolated frames to NVENC for encrypted preview and download."
+    DESCRIPTION = "Stream RTX upscaled and interpolated frames to the selected FFmpeg encoder for encrypted preview and download."
     FUNCTION = "create_video"
     _create_source = CreateVideoRTXExternalFFmpeg.create_rtx_video
 
